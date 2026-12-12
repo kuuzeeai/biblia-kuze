@@ -54,6 +54,7 @@ class VozActivity : AppCompatActivity() {
     private var modelo: Model? = null
     private var gramatica = "[]"
     private var cargandoVosk = false
+    private var errorVosk = ""
     private var voskService: SpeechService? = null
     private var usandoVosk = false
 
@@ -86,7 +87,13 @@ class VozActivity : AppCompatActivity() {
 
         lector.inicializar(this) { ok ->
             // Si la voz no está lista, mostrar por qué (para quien ayuda a configurar)
-            if (!ok || lector.diagnostico().contains("sin internet: 0")) texto.text = lector.diagnostico()
+            if (!ok || lector.diagnostico().contains("sin internet: 0")) {
+                texto.text = lector.diagnostico()
+                // Falta la voz en español dentro del teléfono: se ofrece instalarla (necesita internet una vez)
+                if (ok && hayInternet()) try {
+                    startActivity(Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+                } catch (e: Exception) {}
+            }
         }
         prepararReconocedor() // se crea desde el inicio para que escuche más rápido
         cargarVosk()
@@ -170,7 +177,10 @@ class VozActivity : AppCompatActivity() {
             hayInternet() && SpeechRecognizer.isRecognitionAvailable(this) -> escucharConGoogle()
             modelo != null -> escucharConVosk()
             cargandoVosk -> avisar("Estoy preparando la voz sin internet. Inténtalo en unos segundos.")
-            else -> avisar("No puedo escucharte ahora. Conéctate a internet e inténtalo otra vez.")
+            else -> {
+                cargarVosk() // reintenta preparar la voz sin internet
+                avisar("Estoy preparando la voz sin internet. Inténtalo en unos segundos.")
+            }
         }
     }
 
@@ -216,7 +226,8 @@ class VozActivity : AppCompatActivity() {
                     cargandoVosk = false
                 }
             } catch (e: Throwable) {
-                runOnUiThread { cargandoVosk = false }
+                errorVosk = e.message ?: e.javaClass.simpleName
+                runOnUiThread { cargandoVosk = false; texto.text = "Voz sin internet: $errorVosk" }
             }
         }.start()
     }
@@ -268,7 +279,8 @@ class VozActivity : AppCompatActivity() {
     private fun escucharConVosk() {
         val m = modelo
         if (m == null) {
-            avisar("No puedo escucharte ahora. Conéctate a internet e inténtalo otra vez.")
+            if (!cargandoVosk) cargarVosk()
+            avisar("Estoy preparando la voz sin internet. Inténtalo en unos segundos.")
             return
         }
         estado = Estado.ESCUCHANDO
@@ -467,6 +479,7 @@ class VozActivity : AppCompatActivity() {
     /** Dice un mensaje en voz alta y vuelve a reposo. */
     private fun avisar(mensaje: String) {
         estado = Estado.AVISO
+        texto.text = mensaje // también en pantalla, por si la voz no suena sin internet
         val ticket = ++ticketAviso
         lector.decir(mensaje) {
             if (ticket == ticketAviso) { reposo(); actualizarUI() }
