@@ -61,7 +61,7 @@ object Interprete {
     }
 
     /** Cuántos errores de sonido se aceptan según el largo de la palabra. */
-    private fun tolerancia(largo: Int) = when {
+    private fun tolerancia(largo: Int, flojo: Boolean = false) = if (flojo) maxOf(1, largo / 2) else when {
         largo <= 3 -> 0
         largo <= 5 -> 1
         else -> largo / 3
@@ -124,7 +124,8 @@ object Interprete {
     private fun esVersiculo(w: String) =
         w.length >= 4 && (w.startsWith("vers") || distancia(w, "versiculo") <= 3)
 
-    fun interpretar(libros: List<Libro>, frase: String): Pedido? {
+    /** [flojo]: segunda pasada que acepta más errores (cuando la exacta no encontró nada). */
+    fun interpretar(libros: List<Libro>, frase: String, flojo: Boolean = false): Pedido? {
         val t = palabras(frase)
         if (t.isEmpty()) return null
         val tf = t.map { fonetica(it) }
@@ -137,6 +138,7 @@ object Interprete {
         for (s in t.indices) {
             for (k in 1..3) {
                 if (s + k > t.size) break
+                if (t.subList(s, s + k).any { esCapitulo(it) || esVersiculo(it) }) continue
                 val cand = tf.subList(s, s + k).toMutableList()
                 if (k > 1) ORDINALES_F[cand[0]]?.let { cand[0] = it }
                 val c = cand.joinToString(" ")
@@ -147,7 +149,7 @@ object Interprete {
                     var d = distancia(c, n)
                     // Palabra cortada ("gene", "salm"): vale como casi igual si es el comienzo del nombre
                     if (c.length >= 4 && n.startsWith(c)) d = minOf(d, 1)
-                    if (d > tolerancia(n.length)) continue
+                    if (d > tolerancia(n.length, flojo)) continue
                     if (d < mejorDist || (d == mejorDist && k > mejorLargo)) {
                         mejorDist = d; mejorLibro = i; mejorLargo = k; mejorFin = s + k
                     }

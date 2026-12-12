@@ -43,6 +43,9 @@ class Oido(context: Context) {
     val cargado: Boolean get() = reconocedor != null
 
     @Volatile private var generacion = 0
+    /** Datos de la última escucha (para ver en pantalla por qué falló). */
+    @Volatile var info = ""
+        private set
 
     fun cargar(alTerminar: (Boolean) -> Unit) {
         if (cargado || cargando) return
@@ -108,9 +111,10 @@ class Oido(context: Context) {
                 var silencios = 0
                 var fuertes = 0
                 var leidos = 0
+                var maxNivel = 0f
                 var ruido = 150f
                 var calibracion = Float.MAX_VALUE
-                var umbral = 450f
+                var umbral = 250f
 
                 while (vivo()) {
                     val n = grabador.read(trozo, 0, trozo.size)
@@ -119,13 +123,14 @@ class Oido(context: Context) {
                     val c = trozo.copyOf(n)
                     val nivel = rms(c)
                     leidos++
+                    maxNivel = max(maxNivel, nivel)
 
                     if (leidos <= CALIBRACION) {
                         // Primer instante: mide el ruido de fondo (sin disparar)
                         calibracion = min(calibracion, nivel)
                         if (leidos == CALIBRACION) {
                             ruido = min(calibracion, 800f)
-                            umbral = max(400f, ruido * 2.5f)
+                            umbral = max(220f, ruido * 2.5f)
                         }
                         previo.addLast(c)
                         while (previo.size > PREVIO) previo.removeFirst()
@@ -136,7 +141,7 @@ class Oido(context: Context) {
                         if (nivel > umbral) altos++ else {
                             altos = 0
                             ruido = ruido * 0.9f + min(nivel, 1500f) * 0.1f
-                            umbral = max(400f, ruido * 2.5f)
+                            umbral = max(220f, ruido * 2.5f)
                         }
                         if (leidos > CALIBRACION) {
                             previo.addLast(c)
@@ -160,6 +165,7 @@ class Oido(context: Context) {
                 try { grabador.stop() } catch (e: Exception) {}
 
                 if (!hablando || fuertes < 3) {
+                    info = "No oí voz · nivel máx ${maxNivel.toInt()} · umbral ${umbral.toInt()}"
                     main.post { if (vivo()) l.nada() }
                     return@Thread
                 }
@@ -174,11 +180,14 @@ class Oido(context: Context) {
                 val ganancia = (0.8f / (pico / 32768f)).coerceIn(1f, 8f)
                 if (ganancia > 1f) for (i in audio.indices) audio[i] = (audio[i] * ganancia).coerceIn(-1f, 1f)
 
+                val t0 = System.currentTimeMillis()
                 val s = r.createStream()
                 s.acceptWaveform(audio, RATE)
                 r.decode(s)
                 val texto = r.getResult(s).text.trim()
                 s.release()
+                val seg = (System.currentTimeMillis() - t0) / 1000.0
+                info = "voz ${"%.1f".format(total / RATE.toFloat())} s · nivel máx ${maxNivel.toInt()} · umbral ${umbral.toInt()} · whisper ${"%.1f".format(seg)} s"
                 main.post {
                     if (vivo()) { if (texto.isBlank()) l.nada() else l.texto(texto) }
                 }
@@ -201,8 +210,8 @@ class Oido(context: Context) {
         private const val RATE = 16000
         private const val CHUNK = 1600          // 100 ms
         private const val CALIBRACION = 3       // 0,3 s para medir el ruido
-        private const val PREVIO = 4            // 0,4 s antes de empezar a hablar
-        private const val FIN_SILENCIO = 13     // 1,3 s en silencio = terminó
+        private const val PREVIO = 6            // 0,6 s antes de empezar a hablar
+        private const val FIN_SILENCIO = 15     // 1,5 s en silencio = terminó
         private const val MAX_ESPERA = 80       // 8 s sin hablar = nada
         private const val MAX_VOZ = 150         // máximo 15 s de voz
 

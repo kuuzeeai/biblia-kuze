@@ -57,7 +57,7 @@ jobs:
 
       - name: Download Whisper model (voz flavor)
         env:
-          WHISPER_MODEL: base   # tiny | base | small (small es más preciso pero más lento)
+          WHISPER_MODEL: small  # tiny | base | small (small es más preciso pero más lento)
         run: |
           curl -fL -o whisper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-${WHISPER_MODEL}.tar.bz2
           tar xjf whisper.tar.bz2

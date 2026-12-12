@@ -218,11 +218,14 @@ class VozActivity : AppCompatActivity() {
                 if (estado == Estado.ESCUCHANDO) { estado = Estado.PENSANDO; actualizarUI() }
             }
             override fun texto(frase: String) {
-                if (estado == Estado.PENSANDO || estado == Estado.ESCUCHANDO) procesar(listOf(frase))
+                if (estado == Estado.PENSANDO || estado == Estado.ESCUCHANDO) procesar(listOf(frase), oido.info)
             }
             override fun nada() {
                 if (estado == Estado.PENSANDO || estado == Estado.ESCUCHANDO || estado == Estado.AVISO)
+                {
                     avisar("No te escuché. Toca la bola e inténtalo otra vez.")
+                    texto.text = oido.info
+                }
             }
             override fun fallo(mensaje: String) {
                 texto.text = mensaje
@@ -421,20 +424,26 @@ class VozActivity : AppCompatActivity() {
         }
     }
 
-    private fun procesar(frases: List<String>?) {
+    private fun procesar(frases: List<String>?, info: String = "") {
         val lista = frases ?: emptyList()
-        texto.text = lista.firstOrNull().orEmpty()
+        val oyo = lista.firstOrNull().orEmpty()
+        texto.text = oyo
         var error: String? = null
-        for (frase in lista) {
-            val p = Interprete.interpretar(libros, frase) ?: continue
-            if (p.error != null) {
-                if (error == null) error = p.error
-                continue
+        // Primero exacto; si no hay nada, una segunda pasada que tolera más errores
+        for (flojo in listOf(false, true)) {
+            for (frase in lista) {
+                val p = Interprete.interpretar(libros, frase, flojo) ?: continue
+                if (p.error != null) {
+                    if (error == null) error = p.error
+                    continue
+                }
+                leerDesde(p.libro, p.capitulo, p.versiculo, conTitulo = true)
+                if (info.isNotEmpty()) texto.text = "Oí: «$oyo»\n$info"
+                return
             }
-            leerDesde(p.libro, p.capitulo, p.versiculo, conTitulo = true)
-            return
         }
         avisar(error ?: "No entendí. Toca la bola y di, por ejemplo: Génesis capítulo tres.")
+        texto.text = if (info.isNotEmpty()) "Oí: «$oyo»\n$info" else oyo
     }
 
     // ---------- Leer ----------
