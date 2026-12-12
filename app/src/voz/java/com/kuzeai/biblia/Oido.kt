@@ -7,23 +7,24 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Oído sin internet con Whisper (sherpa-onnx). Graba hasta que la persona termina de hablar
- * (detector de voz por volumen), amplifica si habló bajito y transcribe en español.
- * Todas las respuestas llegan en el hilo principal.
+ * Oído sin internet con Fast-Conformer en español (sherpa-onnx).
+ * El micrófono queda abierto mientras la pantalla está visible (abrirMic/cerrarMic), así al tocar
+ * la bola ya está listo y no se pierde el inicio de la frase. Detecta cuándo termina de hablar
+ * por volumen y transcribe. Todas las respuestas llegan en el hilo principal.
  */
 class Oido(context: Context) {
 
     interface Escucha {
-        /** El micrófono ya está abierto: se puede hablar. */
+        /** Ya se puede hablar. */
         fun listo()
         /** La persona terminó de hablar; se está transcribiendo. */
         fun pensando()
@@ -31,6 +32,18 @@ class Oido(context: Context) {
         /** No se oyó voz. */
         fun nada()
         fun fallo(mensaje: String)
+    }
+
+    private inner class Sesion(val l: Escucha, val id: Int) {
+        val voz = ArrayList<ShortArray>()
+        val umbral = min(1200f, max(220f, ruido * 2.5f))
+        var avisado = false
+        var hablando = false
+        var altos = 0
+        var silencios = 0
+        var fuertes = 0
+        var leidos = 0
+        var maxNivel = 0f
     }
 
     private val app = context.applicationContext
@@ -41,11 +54,18 @@ class Oido(context: Context) {
     @Volatile var error = ""
         private set
     val cargado: Boolean get() = reconocedor != null
-
-    @Volatile private var generacion = 0
     /** Datos de la última escucha (para ver en pantalla por qué falló). */
     @Volatile var info = ""
         private set
+
+    @Volatile private var generacion = 0
+    @Volatile private var sesion: Sesion? = null
+    @Volatile private var abierto = false
+    @Volatile private var capturaId = 0
+    @Volatile private var ruido = 150f
+    private val previo = ArrayDeque<ShortArray>() // solo lo toca el hilo de captura
+
+    // ---------- Modelo ----------
 
     fun cargar(alTerminar: (Boolean) -> Unit) {
         if (cargado || cargando) return
@@ -55,17 +75,10 @@ class Oido(context: Context) {
             try {
                 val config = OfflineRecognizerConfig(
                     modelConfig = OfflineModelConfig(
-                        whisper = OfflineWhisperModelConfig(
-                            encoder = "whisper/encoder.int8.onnx",
-                            decoder = "whisper/decoder.int8.onnx",
-                            language = "es",
-                            task = "transcribe",
-                            tailPaddings = 1000
-                        ),
-                        tokens = "whisper/tokens.txt",
+                        nemo = OfflineNemoEncDecCtcModelConfig(model = "modelo/model.int8.onnx"),
+                        tokens = "modelo/tokens.txt",
                         numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
-                        provider = "cpu",
-                        modelType = "whisper"
+                        provider = "cpu"
                     )
                 )
                 val r = OfflineRecognizer(assetManager = app.assets, config = config)
@@ -84,118 +97,143 @@ class Oido(context: Context) {
         }.start()
     }
 
-    fun cancelar() { generacion++ }
+    // ---------- Micrófono siempre abierto ----------
+
+    fun abrirMic() {
+        if (abierto) return
+        abierto = true
+        val id = ++capturaId
+        Thread { captura(id) }.start()
+    }
+
+    fun cerrarMic() {
+        abierto = false
+        capturaId++
+        generacion++
+        sesion = null
+    }
+
+    private fun captura(id: Int) {
+        var rec: AudioRecord? = null
+        try {
+            val minimo = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            check(minimo > 0) { "micrófono no disponible" }
+            rec = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minimo, RATE * 2)
+            )
+            check(rec.state == AudioRecord.STATE_INITIALIZED) { "no se pudo abrir el micrófono" }
+            rec.startRecording()
+            val trozo = ShortArray(CHUNK)
+            while (abierto && id == capturaId) {
+                val n = rec.read(trozo, 0, trozo.size)
+                check(n >= 0) { "error del micrófono" }
+                if (n == 0) continue
+                val c = trozo.copyOf(n)
+                val nivel = rms(c)
+                val s = sesion
+                if (s == null) {
+                    // En reposo: aprende el ruido de fondo y guarda el último instante
+                    ruido = (ruido * 0.97f + min(nivel, 500f) * 0.03f).coerceAtMost(500f)
+                    guardarPrevio(c)
+                } else {
+                    sesionConChunk(s, c, nivel)
+                }
+            }
+        } catch (e: Throwable) {
+            val msg = e.message ?: e.javaClass.simpleName
+            val s = sesion
+            sesion = null
+            if (s != null) main.post { if (s.id == generacion) s.l.fallo(msg) }
+        } finally {
+            try { rec?.stop() } catch (e: Exception) {}
+            try { rec?.release() } catch (e: Exception) {}
+            if (id == capturaId) abierto = false
+        }
+    }
+
+    private fun guardarPrevio(c: ShortArray) {
+        previo.addLast(c)
+        while (previo.size > PREVIO) previo.removeFirst()
+    }
+
+    // ---------- Escuchar una frase ----------
 
     fun escuchar(l: Escucha) {
-        val r = reconocedor ?: run { l.fallo("Whisper no está listo: $error"); return }
-        val mi = ++generacion
+        if (reconocedor == null) { l.fallo("El modelo de voz no está listo: $error"); return }
+        val s = Sesion(l, ++generacion)
+        sesion = s
+        if (!abierto) abrirMic()
+    }
+
+    fun cancelar() {
+        generacion++
+        sesion = null
+    }
+
+    private fun sesionConChunk(s: Sesion, c: ShortArray, nivel: Float) {
+        if (s.id != generacion) { sesion = null; return }
+        if (!s.avisado) {
+            s.avisado = true
+            main.post { if (s.id == generacion) s.l.listo() }
+        }
+        s.leidos++
+        s.maxNivel = max(s.maxNivel, nivel)
+
+        if (!s.hablando) {
+            if (nivel > s.umbral) s.altos++ else s.altos = 0
+            guardarPrevio(c)
+            if (s.altos >= 2) {
+                s.hablando = true
+                s.voz.addAll(previo)
+                previo.clear()
+                s.fuertes = s.altos
+            } else if (s.leidos >= MAX_ESPERA) {
+                terminar(s)
+            }
+        } else {
+            s.voz.add(c)
+            if (nivel > s.umbral) { s.fuertes++; s.silencios = 0 }
+            else if (nivel > s.umbral * 0.6f) s.silencios = 0
+            else s.silencios++
+            if (s.silencios >= FIN_SILENCIO || s.voz.size >= MAX_VOZ) terminar(s)
+        }
+    }
+
+    private fun terminar(s: Sesion) {
+        sesion = null
+        if (!s.hablando || s.fuertes < 3) {
+            info = "No oí voz · nivel máx ${s.maxNivel.toInt()} · umbral ${s.umbral.toInt()}"
+            main.post { if (s.id == generacion) s.l.nada() }
+            return
+        }
+        main.post { if (s.id == generacion) s.l.pensando() }
+        val r = reconocedor ?: return
         Thread {
-            val vivo = { mi == generacion }
-            var grabador: AudioRecord? = null
             try {
-                val minimo = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                check(minimo > 0) { "micrófono no disponible" }
-                grabador = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
-                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minimo, RATE * 2)
-                )
-                check(grabador.state == AudioRecord.STATE_INITIALIZED) { "no se pudo abrir el micrófono" }
-                grabador.startRecording()
-                main.post { if (vivo()) l.listo() }
-
-                val trozo = ShortArray(CHUNK)
-                val voz = ArrayList<ShortArray>()
-                val previo = ArrayDeque<ShortArray>()
-                var hablando = false
-                var altos = 0
-                var silencios = 0
-                var fuertes = 0
-                var leidos = 0
-                var maxNivel = 0f
-                var ruido = 150f
-                var calibracion = Float.MAX_VALUE
-                var umbral = 250f
-
-                while (vivo()) {
-                    val n = grabador.read(trozo, 0, trozo.size)
-                    check(n >= 0) { "error del micrófono" }
-                    if (n == 0) continue
-                    val c = trozo.copyOf(n)
-                    val nivel = rms(c)
-                    leidos++
-                    maxNivel = max(maxNivel, nivel)
-
-                    if (leidos <= CALIBRACION) {
-                        // Primer instante: mide el ruido de fondo (sin disparar)
-                        calibracion = min(calibracion, nivel)
-                        if (leidos == CALIBRACION) {
-                            ruido = min(calibracion, 800f)
-                            umbral = max(220f, ruido * 2.5f)
-                        }
-                        previo.addLast(c)
-                        while (previo.size > PREVIO) previo.removeFirst()
-                        if (leidos < CALIBRACION) continue
-                    }
-
-                    if (!hablando) {
-                        if (nivel > umbral) altos++ else {
-                            altos = 0
-                            ruido = ruido * 0.9f + min(nivel, 1500f) * 0.1f
-                            umbral = max(220f, ruido * 2.5f)
-                        }
-                        if (leidos > CALIBRACION) {
-                            previo.addLast(c)
-                            while (previo.size > PREVIO) previo.removeFirst()
-                        }
-                        if (altos >= 2) {
-                            hablando = true
-                            voz.addAll(previo)
-                            previo.clear()
-                            fuertes = altos
-                        } else if (leidos >= MAX_ESPERA) break
-                    } else {
-                        voz.add(c)
-                        if (nivel > umbral) { fuertes++; silencios = 0 }
-                        else if (nivel > umbral * 0.6f) silencios = 0
-                        else silencios++
-                        if (silencios >= FIN_SILENCIO || voz.size >= MAX_VOZ) break
-                    }
-                }
-                if (!vivo()) return@Thread
-                try { grabador.stop() } catch (e: Exception) {}
-
-                if (!hablando || fuertes < 3) {
-                    info = "No oí voz · nivel máx ${maxNivel.toInt()} · umbral ${umbral.toInt()}"
-                    main.post { if (vivo()) l.nada() }
-                    return@Thread
-                }
-                main.post { if (vivo()) l.pensando() }
-
-                val total = voz.sumOf { it.size }
+                val total = s.voz.sumOf { it.size }
                 val audio = FloatArray(total)
                 var pos = 0
                 var pico = 1
-                for (c in voz) for (s in c) { audio[pos++] = s / 32768f; pico = max(pico, abs(s.toInt())) }
+                for (c in s.voz) for (m in c) { audio[pos++] = m / 32768f; pico = max(pico, abs(m.toInt())) }
                 // Si habló bajito, se sube el volumen (sin pasar de 8 veces)
                 val ganancia = (0.8f / (pico / 32768f)).coerceIn(1f, 8f)
                 if (ganancia > 1f) for (i in audio.indices) audio[i] = (audio[i] * ganancia).coerceIn(-1f, 1f)
 
                 val t0 = System.currentTimeMillis()
-                val s = r.createStream()
-                s.acceptWaveform(audio, RATE)
-                r.decode(s)
-                val texto = r.getResult(s).text.trim()
-                s.release()
+                val st = r.createStream()
+                st.acceptWaveform(audio, RATE)
+                r.decode(st)
+                val texto = r.getResult(st).text.trim()
+                st.release()
                 val seg = (System.currentTimeMillis() - t0) / 1000.0
-                info = "voz ${"%.1f".format(total / RATE.toFloat())} s · nivel máx ${maxNivel.toInt()} · umbral ${umbral.toInt()} · whisper ${"%.1f".format(seg)} s"
+                info = "voz ${"%.1f".format(total / RATE.toFloat())} s · nivel máx ${s.maxNivel.toInt()} · umbral ${s.umbral.toInt()} · modelo ${"%.1f".format(seg)} s"
                 main.post {
-                    if (vivo()) { if (texto.isBlank()) l.nada() else l.texto(texto) }
+                    if (s.id == generacion) { if (texto.isBlank()) s.l.nada() else s.l.texto(texto) }
                 }
             } catch (e: Throwable) {
                 val msg = e.message ?: e.javaClass.simpleName
-                main.post { if (vivo()) l.fallo(msg) }
-            } finally {
-                try { grabador?.release() } catch (e: Exception) {}
+                main.post { if (s.id == generacion) s.l.fallo(msg) }
             }
         }.start()
     }
@@ -209,9 +247,8 @@ class Oido(context: Context) {
     companion object {
         private const val RATE = 16000
         private const val CHUNK = 1600          // 100 ms
-        private const val CALIBRACION = 3       // 0,3 s para medir el ruido
         private const val PREVIO = 6            // 0,6 s antes de empezar a hablar
-        private const val FIN_SILENCIO = 15     // 1,5 s en silencio = terminó
+        private const val FIN_SILENCIO = 12     // 1,2 s en silencio = terminó
         private const val MAX_ESPERA = 80       // 8 s sin hablar = nada
         private const val MAX_VOZ = 150         // máximo 15 s de voz
 

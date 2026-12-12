@@ -11,7 +11,11 @@ object Interprete {
     /** [capitulo] y [versiculo] son índices desde 0. Si [error] no es null, no hay que leer. */
     class Pedido(val libro: Int, val capitulo: Int, val versiculo: Int, val error: String? = null)
 
-    private val PARASITAS = setOf("de", "del", "la", "las", "los", "el", "libro", "san", "s")
+    private val PARASITAS = setOf(
+        "de", "del", "la", "las", "los", "el", "libro", "san", "s",
+        "en", "ese", "esa", "a", "al", "quiero", "leer", "lee", "leeme", "ve", "ir", "vamos", "abre", "abrir",
+        "busca", "pon", "ponme", "por", "favor", "me", "dame", "muestra"
+    )
 
     private val ORDINALES = mapOf(
         "primero" to "1", "primera" to "1", "primer" to "1", "uno" to "1", "un" to "1", "una" to "1",
@@ -144,6 +148,7 @@ object Interprete {
                 val c = cand.joinToString(" ")
                 for ((i, n) in nombres.withIndex()) {
                     if (c.isEmpty() || n.isEmpty()) continue
+                    if (flojo && c.length < 4) continue
                     if (c[0].isDigit() != n[0].isDigit()) continue
                     if (c[0].isDigit() && c[0] != n[0]) continue
                     var d = distancia(c, n)
@@ -179,6 +184,9 @@ object Interprete {
                 } else i++
             }
         }
+
+        // Pasada tolerante: solo vale si además se oyó un capítulo o versículo
+        if (flojo && cap == null && ver == null) return null
 
         val libro = libros[mejorLibro]
         var capitulo = cap ?: 1

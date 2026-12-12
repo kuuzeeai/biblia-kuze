@@ -74,7 +74,7 @@ class VozActivity : AppCompatActivity() {
 
     private val pedirPermiso =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { concedido ->
-            if (concedido) pedirVoz()
+            if (concedido) { oido.abrirMic(); pedirVoz() }
             else avisar("Necesito permiso para usar el micrófono. Actívalo en los ajustes del teléfono.")
         }
 
@@ -111,7 +111,7 @@ class VozActivity : AppCompatActivity() {
         // Whisper (sin internet) es el oído principal; Vosk solo si Whisper no carga
         oido.cargar { ok ->
             if (!ok) {
-                texto.text = "Whisper: ${oido.error}"
+                texto.text = "Voz: ${oido.error}"
                 cargarVosk()
             }
             if (esperandoOido) {
@@ -125,6 +125,22 @@ class VozActivity : AppCompatActivity() {
         findViewById<View>(R.id.btn_adelante).setOnClickListener { saltar(10) }
 
         actualizarUI()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Micrófono abierto de antemano: al tocar la bola responde al instante
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            oido.abrirMic()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        oido.cerrarMic()
+        if (estado == Estado.ESCUCHANDO || estado == Estado.PENSANDO || estado == Estado.AVISO) {
+            reposo(); actualizarUI()
+        }
     }
 
     override fun onDestroy() {
