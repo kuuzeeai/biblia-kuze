@@ -44,6 +44,43 @@ object Interprete {
     private fun palabras(s: String): List<String> =
         normalizar(s).split(" ").filter { it.isNotEmpty() && it !in PARASITAS }
 
+    /** Forma "de sonido" del español: iguala b/v, s/z/c, k/qu/c, j/g, h muda, ll/y y letras dobles. */
+    fun fonetica(s: String): String {
+        val x = normalizar(s)
+            .replace("ch", "#").replace("ll", "y")
+            .replace("ge", "je").replace("gi", "ji").replace("gue", "ge").replace("gui", "gi")
+            .replace("ce", "se").replace("ci", "si").replace("qu", "k")
+            .replace("c", "k").replace("z", "s").replace("v", "b").replace("w", "b")
+            .replace("h", "").replace("#", "ch")
+        return x.replace(Regex("([a-z])\\1+"), "\$1")
+    }
+
+    private val ORDINALES_F by lazy { ORDINALES.mapKeys { fonetica(it.key) } }
+    private val NUMEROS_F by lazy {
+        (UNIDADES.keys + DECENAS.keys + setOf("ciento", "cien")).associateBy { fonetica(it) }
+    }
+
+    /** Cuántos errores de sonido se aceptan según el largo de la palabra. */
+    private fun tolerancia(largo: Int) = when {
+        largo <= 3 -> 0
+        largo <= 5 -> 1
+        else -> largo / 3
+    }
+
+    /** Si la palabra suena casi como un número ("cuadro" -> "cuatro"), devuelve ese número. */
+    private fun numeroAprox(w: String): String {
+        if (w.length < 4 || w in UNIDADES || w in DECENAS || w == "ciento" || w == "cien") return w
+        if (esCapitulo(w) || esVersiculo(w)) return w
+        val f = fonetica(w)
+        var mejor = w
+        var md = Int.MAX_VALUE
+        for ((kf, orig) in NUMEROS_F) {
+            val d = distancia(f, kf)
+            if (d <= (if (kf.length <= 6) 1 else 2) && d < md) { md = d; mejor = orig }
+        }
+        return mejor
+    }
+
     fun distancia(a: String, b: String): Int {
         var anterior = IntArray(b.length + 1) { it }
         for (i in 1..a.length) {
@@ -90,7 +127,8 @@ object Interprete {
     fun interpretar(libros: List<Libro>, frase: String): Pedido? {
         val t = palabras(frase)
         if (t.isEmpty()) return null
-        val nombres = libros.map { palabras(it.nombre).joinToString(" ") }
+        val tf = t.map { fonetica(it) }
+        val nombres = libros.map { fonetica(palabras(it.nombre).joinToString(" ")) }
 
         var mejorLibro = -1
         var mejorDist = Int.MAX_VALUE
@@ -99,14 +137,17 @@ object Interprete {
         for (s in t.indices) {
             for (k in 1..3) {
                 if (s + k > t.size) break
-                val cand = t.subList(s, s + k).toMutableList()
-                if (k > 1) ORDINALES[cand[0]]?.let { cand[0] = it }
+                val cand = tf.subList(s, s + k).toMutableList()
+                if (k > 1) ORDINALES_F[cand[0]]?.let { cand[0] = it }
                 val c = cand.joinToString(" ")
                 for ((i, n) in nombres.withIndex()) {
+                    if (c.isEmpty() || n.isEmpty()) continue
                     if (c[0].isDigit() != n[0].isDigit()) continue
-                    val maximo = if (n.length <= 4) 0 else n.length / 3
-                    val d = distancia(c, n)
-                    if (d > maximo) continue
+                    if (c[0].isDigit() && c[0] != n[0]) continue
+                    var d = distancia(c, n)
+                    // Palabra cortada ("gene", "salm"): vale como casi igual si es el comienzo del nombre
+                    if (c.length >= 4 && n.startsWith(c)) d = minOf(d, 1)
+                    if (d > tolerancia(n.length)) continue
                     if (d < mejorDist || (d == mejorDist && k > mejorLargo)) {
                         mejorDist = d; mejorLibro = i; mejorLargo = k; mejorFin = s + k
                     }
@@ -115,7 +156,7 @@ object Interprete {
         }
         if (mejorLibro < 0) return null
 
-        val resto = t.drop(mejorFin)
+        val resto = t.drop(mejorFin).map { numeroAprox(it) }
         var cap: Int? = null
         var ver: Int? = null
         var capExplicito = false
