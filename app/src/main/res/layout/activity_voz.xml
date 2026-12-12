@@ -2,7 +2,7 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0F1B2D">
+    android:background="#000000">
 
     <LinearLayout
         android:layout_width="wrap_content"
@@ -13,8 +13,8 @@
 
         <FrameLayout
             android:id="@+id/btn_atras"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
+            android:layout_width="88dp"
+            android:layout_height="88dp"
             android:background="@drawable/circulo_lateral"
             android:clickable="true"
             android:contentDescription="Retroceder 10 segundos"
@@ -28,8 +28,8 @@
                 android:orientation="horizontal">
 
                 <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_flecha_izq" />
 
@@ -39,24 +39,24 @@
                     android:importantForAccessibility="no"
                     android:text="10"
                     android:textColor="#FFFFFF"
-                    android:textSize="18sp"
+                    android:textSize="24sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </FrameLayout>
 
         <FrameLayout
             android:id="@+id/bola"
-            android:layout_width="180dp"
-            android:layout_height="180dp"
-            android:layout_marginStart="12dp"
-            android:layout_marginEnd="12dp"
+            android:layout_width="120dp"
+            android:layout_height="120dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
             android:clickable="true"
             android:focusable="true">
 
             <ImageView
                 android:id="@+id/icono"
-                android:layout_width="80dp"
-                android:layout_height="80dp"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
                 android:layout_gravity="center"
                 android:importantForAccessibility="no"
                 android:src="@drawable/ic_mic" />
@@ -64,8 +64,8 @@
 
         <FrameLayout
             android:id="@+id/btn_adelante"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
+            android:layout_width="88dp"
+            android:layout_height="88dp"
             android:background="@drawable/circulo_lateral"
             android:clickable="true"
             android:contentDescription="Adelantar 10 segundos"
@@ -84,12 +84,12 @@
                     android:importantForAccessibility="no"
                     android:text="10"
                     android:textColor="#FFFFFF"
-                    android:textSize="18sp"
+                    android:textSize="24sp"
                     android:textStyle="bold" />
 
                 <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_flecha_der" />
             </LinearLayout>

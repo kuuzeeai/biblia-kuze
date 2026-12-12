@@ -22,6 +22,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Model
@@ -35,17 +36,19 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pantalla para quien no lee: una bola. Se toca, dice "Te escucho", la persona pide
+ * Pantalla para quien no lee: una bola. Se toca, se pone verde, la persona pide
  * "Génesis capítulo 4 versículo 10" y la app lo lee. Tocar la bola de nuevo detiene.
  * Los botones laterales retroceden o adelantan unos 10 segundos.
  */
 class VozActivity : AppCompatActivity() {
 
-    private enum class Estado { REPOSO, AVISO, ESCUCHANDO, LEYENDO, PAUSADO }
+    private enum class Estado { REPOSO, AVISO, ESCUCHANDO, PENSANDO, LEYENDO, PAUSADO }
 
     private val lector = LectorVoz()
     private lateinit var libros: List<Libro>
     private var reconocedor: SpeechRecognizer? = null
+    private lateinit var oido: Oido
+    private var esperandoOido = false
 
     private var estado = Estado.REPOSO
     private var ticketAviso = 0
@@ -80,7 +83,16 @@ class VozActivity : AppCompatActivity() {
         setContentView(R.layout.activity_voz)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        // Pantalla negra (AMOLED) con iconos claros en la barra de estado
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         libros = Biblia.cargar(this)
+        oido = Oido(this)
         bola = findViewById(R.id.bola)
         icono = findViewById(R.id.icono)
         texto = findViewById(R.id.texto)
@@ -96,7 +108,17 @@ class VozActivity : AppCompatActivity() {
             }
         }
         prepararReconocedor() // se crea desde el inicio para que escuche más rápido
-        cargarVosk()
+        // Whisper (sin internet) es el oído principal; Vosk solo si Whisper no carga
+        oido.cargar { ok ->
+            if (!ok) {
+                texto.text = "Whisper: ${oido.error}"
+                cargarVosk()
+            }
+            if (esperandoOido) {
+                esperandoOido = false
+                if (estado == Estado.AVISO) empezarEscucha()
+            }
+        }
 
         bola.setOnClickListener { alTocarBola() }
         findViewById<View>(R.id.btn_atras).setOnClickListener { saltar(-10) }
@@ -110,6 +132,7 @@ class VozActivity : AppCompatActivity() {
         reconocedor?.destroy()
         reconocedor = null
         detenerVosk()
+        oido.cancelar()
         lector.limpiar()
     }
 
@@ -118,8 +141,8 @@ class VozActivity : AppCompatActivity() {
     private fun alTocarBola() {
         when (estado) {
             Estado.REPOSO, Estado.PAUSADO -> pedirVoz()
-            Estado.AVISO -> { ticketAviso++; lector.detener(); reposo() }
-            Estado.ESCUCHANDO -> { reconocedor?.cancel(); detenerVosk(); reposo() }
+            Estado.AVISO -> { ticketAviso++; esperandoOido = false; oido.cancelar(); lector.detener(); reposo() }
+            Estado.ESCUCHANDO, Estado.PENSANDO -> { reconocedor?.cancel(); detenerVosk(); oido.cancelar(); reposo() }
             Estado.LEYENDO -> parar()
         }
         actualizarUI()
@@ -145,11 +168,10 @@ class VozActivity : AppCompatActivity() {
             return
         }
         if (estado == Estado.LEYENDO) parar()
+        // Sin voz: la bola se pone verde cuando ya se puede hablar
         estado = Estado.AVISO
-        val ticket = ++ticketAviso
-        lector.decir("Te escucho") {
-            if (ticket == ticketAviso && estado == Estado.AVISO) empezarEscucha()
-        }
+        ticketAviso++
+        empezarEscucha()
         actualizarUI()
     }
 
@@ -174,6 +196,8 @@ class VozActivity : AppCompatActivity() {
     /** Con internet usa el reconocimiento de Google; sin internet (o si falla) usa Vosk. */
     private fun empezarEscucha() {
         when {
+            oido.cargado -> escucharConWhisper()
+            oido.cargando -> { esperandoOido = true; texto.text = "Preparando la voz…" }
             hayInternet() && SpeechRecognizer.isRecognitionAvailable(this) -> escucharConGoogle()
             modelo != null -> escucharConVosk()
             cargandoVosk -> avisar("Estoy preparando la voz sin internet. Inténtalo en unos segundos.")
@@ -182,6 +206,30 @@ class VozActivity : AppCompatActivity() {
                 avisar("Estoy preparando la voz sin internet. Inténtalo en unos segundos.")
             }
         }
+    }
+
+    private fun escucharConWhisper() {
+        estado = Estado.AVISO
+        oido.escuchar(object : Oido.Escucha {
+            override fun listo() {
+                if (estado == Estado.AVISO) { estado = Estado.ESCUCHANDO; actualizarUI() }
+            }
+            override fun pensando() {
+                if (estado == Estado.ESCUCHANDO) { estado = Estado.PENSANDO; actualizarUI() }
+            }
+            override fun texto(frase: String) {
+                if (estado == Estado.PENSANDO || estado == Estado.ESCUCHANDO) procesar(listOf(frase))
+            }
+            override fun nada() {
+                if (estado == Estado.PENSANDO || estado == Estado.ESCUCHANDO || estado == Estado.AVISO)
+                    avisar("No te escuché. Toca la bola e inténtalo otra vez.")
+            }
+            override fun fallo(mensaje: String) {
+                texto.text = mensaje
+                avisar("No pude usar el micrófono.")
+            }
+        })
+        actualizarUI()
     }
 
     private fun escucharConGoogle() {
@@ -488,9 +536,10 @@ class VozActivity : AppCompatActivity() {
     }
 
     private fun actualizarUI() {
-        val escuchando = estado == Estado.AVISO || estado == Estado.ESCUCHANDO
+        val escuchando = estado == Estado.ESCUCHANDO
         val (c1, c2) = when {
             estado == Estado.LEYENDO -> "#FFB347" to "#B5651D"
+            estado == Estado.PENSANDO -> "#9AA5B8" to "#46526A"
             escuchando -> "#5FD38D" to "#1F7A4A"
             else -> "#4F8CFF" to "#1F3F8A"
         }
@@ -498,7 +547,7 @@ class VozActivity : AppCompatActivity() {
         bola.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             gradientType = GradientDrawable.RADIAL_GRADIENT
-            gradientRadius = 130f * densidad
+            gradientRadius = 80f * densidad
             colors = intArrayOf(Color.parseColor(c1), Color.parseColor(c2))
             setStroke((3 * densidad).toInt(), Color.parseColor("#88FFFFFF"))
         }

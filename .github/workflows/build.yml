@@ -50,6 +50,26 @@ jobs:
           mv model_tmp/vosk-model-small-es-0.42 app/src/voz/assets/model-es
           rm -rf model.zip model_tmp
 
+      - name: Download sherpa-onnx AAR (Whisper, voz flavor)
+        run: |
+          mkdir -p app/libs
+          curl -fL -o app/libs/sherpa-onnx-2.0.4.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+
+      - name: Download Whisper model (voz flavor)
+        env:
+          WHISPER_MODEL: base   # tiny | base | small (small es más preciso pero más lento)
+        run: |
+          curl -fL -o whisper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-${WHISPER_MODEL}.tar.bz2
+          tar xjf whisper.tar.bz2
+          D=sherpa-onnx-whisper-${WHISPER_MODEL}
+          ls -la $D
+          mkdir -p app/src/voz/assets/whisper
+          cp $D/*-encoder.int8.onnx app/src/voz/assets/whisper/encoder.int8.onnx
+          cp $D/*-decoder.int8.onnx app/src/voz/assets/whisper/decoder.int8.onnx
+          cp $D/*-tokens.txt app/src/voz/assets/whisper/tokens.txt
+          rm -rf whisper.tar.bz2 $D
+          du -sh app/src/voz/assets/whisper
+
       - name: Make gradlew executable
         run: chmod +x gradlew
 

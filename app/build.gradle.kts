@@ -63,6 +63,13 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        // La librería de Whisper puede venir compilada con un Kotlin más nuevo
+        freeCompilerArgs += "-Xskip-metadata-version-check"
+    }
+
+    androidResources {
+        // El modelo de Whisper se lee directo desde los assets, sin comprimir
+        noCompress += listOf("onnx", "txt")
     }
 }
 
@@ -75,4 +82,6 @@ dependencies {
     // Reconocimiento de voz sin internet (solo en la versión "voz")
     "vozImplementation"("net.java.dev.jna:jna:5.13.0@aar")
     "vozImplementation"("com.alphacephei:vosk-android:0.3.47@aar")
+    // Whisper sin internet (sherpa-onnx); el AAR se descarga en el workflow
+    "vozImplementation"(files("libs/sherpa-onnx-2.0.4.aar"))
 }
